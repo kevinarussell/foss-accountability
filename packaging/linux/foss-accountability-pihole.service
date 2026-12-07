@@ -1,0 +1,21 @@
+[Unit]
+Description=FOSS Accountability Pi-hole v6 Sidecar
+Documentation=https://github.com/foss-accountability/foss-accountability
+After=network-online.target pihole-FTL.service
+Wants=network-online.target pihole-FTL.service
+
+[Service]
+Type=simple
+# Run as an unprivileged service user (or edit User= to your user)
+ExecStart=/usr/local/bin/foss-accountability --config /etc/foss-accountability/config.toml run
+Restart=on-failure
+RestartSec=5
+Environment=RUST_LOG=info
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/foss-accountability
+
+[Install]
+WantedBy=multi-user.target

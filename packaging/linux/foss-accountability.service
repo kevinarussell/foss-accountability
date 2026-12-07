@@ -1,0 +1,19 @@
+[Unit]
+Description=FOSS Accountability Local Daemon (DNS proxy & local Stage 2 classifier)
+Documentation=https://github.com/foss-accountability/foss-accountability
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/foss-accountability run
+Restart=on-failure
+RestartSec=5
+Environment=RUST_LOG=info
+
+# Basic hardening (user service compatible)
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

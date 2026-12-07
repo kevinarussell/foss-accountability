@@ -1,0 +1,7 @@
+# Sample local blocklist for foss-accountability POC testing
+# Supports both plain domain-per-line and standard hosts-file format (0.0.0.0 domain)
+
+# Safe RFC 2606 / synthetic test domains for local POC verification
+0.0.0.0 blocked-demo.example
+adult-demo.invalid
+gambling-demo.test

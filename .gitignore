@@ -1,0 +1,16 @@
+/target/
+/extension/dist/
+/packaging/docker/config/
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+*.keystore
+*.jks
+*.token
+*.password
+*.db
+*.db-shm
+*.db-wal
+.env
+.DS_Store

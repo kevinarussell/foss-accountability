@@ -1,0 +1,49 @@
+# Pi-hole v6 + foss-accountability sidecar stack
+#
+# Quickstart:
+#   1. Set PIHOLE_PASSWORD and (optionally) NTFY_TOKEN in your environment or .env file.
+#   2. Bring up Pi-hole:
+#        docker compose -f packaging/docker/docker-compose.pihole.yml up -d pihole
+#   3. Run the interactive Pi-hole v6 setup wizard once:
+#        docker compose -f packaging/docker/docker-compose.pihole.yml run --rm foss-accountability \
+#          --config /config/config.toml pihole-setup --api-url http://pihole:80
+#   4. Fetch local porn blocklists & start the sidecar:
+#        docker compose -f packaging/docker/docker-compose.pihole.yml run --rm foss-accountability \
+#          --config /config/config.toml update-lists
+#        docker compose -f packaging/docker/docker-compose.pihole.yml up -d foss-accountability
+
+services:
+  pihole:
+    image: pihole/pihole:latest
+    container_name: pihole
+    restart: unless-stopped
+    ports:
+      - "53:53/tcp"
+      - "53:53/udp"
+      - "8080:80/tcp"
+    environment:
+      TZ: "${TZ:-UTC}"
+      FTLCONF_webserver_api_password: "${PIHOLE_PASSWORD:?Set PIHOLE_PASSWORD in .env}"
+      FTLCONF_dns_listeningMode: "all"
+    volumes:
+      - pihole_etc:/etc/pihole
+
+  foss-accountability:
+    build:
+      context: ../..
+      dockerfile: packaging/docker/Dockerfile
+    container_name: foss-accountability
+    restart: unless-stopped
+    depends_on:
+      - pihole
+    environment:
+      RUST_LOG: "info"
+      FOSS_ACCOUNTABILITY_PIHOLE_PASSWORD: "${PIHOLE_PASSWORD}"
+      FOSS_ACCOUNTABILITY_NTFY_TOKEN: "${NTFY_TOKEN:-}"
+    volumes:
+      - ./config:/config
+      - foss_accountability_data:/data
+
+volumes:
+  pihole_etc:
+  foss_accountability_data:

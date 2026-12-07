@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>foss-accountability</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="header">
+        <div>
+          <h1>foss-accountability</h1>
+          <p class="subtitle">Local opt-in accountability</p>
+        </div>
+        <span id="daemon-badge" class="badge badge-muted">Checking…</span>
+      </header>
+
+      <nav class="tabs" role="tablist">
+        <button id="tab-overview" class="tab active" role="tab" aria-selected="true">Overview</button>
+        <button id="tab-activity" class="tab" role="tab" aria-selected="false">Activity Log</button>
+      </nav>
+
+      <div id="panel-overview" class="panel">
+        <section class="card">
+          <div class="row">
+            <span class="label">Current Tab</span>
+            <span id="tab-decision" class="pill pill-muted">—</span>
+          </div>
+          <div id="tab-domain" class="mono muted">No active web page</div>
+        </section>
+
+        <section class="card stats-grid">
+          <div class="stat">
+            <span class="stat-value" id="stat-blocked">—</span>
+            <span class="stat-label">DNS Blocked</span>
+          </div>
+          <div class="stat">
+            <span class="stat-value" id="stat-pending">—</span>
+            <span class="stat-label">Pending Snippets</span>
+          </div>
+          <div class="stat">
+            <span class="stat-value" id="stat-excluded">—</span>
+            <span class="stat-label">Excluded Domains</span>
+          </div>
+          <div class="stat">
+            <span class="stat-value" id="stat-events">—</span>
+            <span class="stat-label">Logged Events</span>
+          </div>
+        </section>
+
+        <section class="card toggle-row">
+          <div>
+            <div class="toggle-title">Gentle check-in nudge</div>
+            <div class="toggle-sub">Show toast on keyword triggers</div>
+          </div>
+          <input id="toggle-nudge" type="checkbox" checked />
+        </section>
+
+        <section class="actions">
+          <button id="btn-flush" class="btn-primary">Flush Stage 2 &amp; Purge Queue</button>
+          <div id="flush-feedback" class="feedback muted"></div>
+        </section>
+
+        <details class="settings">
+          <summary>Local Daemon Settings</summary>
+          <form id="settings-form" class="url-form">
+            <label for="daemon-url">Local IPC URL</label>
+            <input id="daemon-url" type="url" required placeholder="http://127.0.0.1:38421" />
+
+            <label for="ipc-token">IPC Bearer Token (optional)</label>
+            <input id="ipc-token" type="password" placeholder="Leave blank unless auth_token is set" />
+
+            <button type="submit" class="btn-secondary">Save Settings</button>
+            <div id="url-feedback" class="feedback muted"></div>
+          </form>
+        </details>
+      </div>
+
+      <div id="panel-activity" class="panel hidden">
+        <section class="card">
+          <div class="row">
+            <span class="label">Transparency Guarantee</span>
+            <span id="activity-pending" class="pill pill-ok">0 raw snippets</span>
+          </div>
+          <p class="tiny muted">
+            Everything stored locally is shown below. Raw text snippets are purged immediately after local Stage 2 classification.
+          </p>
+        </section>
+
+        <section class="card activity-card">
+          <div class="row">
+            <span class="label">Recent Local Events</span>
+            <button id="btn-refresh-activity" class="link-btn" type="button">Refresh</button>
+          </div>
+          <div id="activity-list" class="activity-list muted">Loading…</div>
+        </section>
+      </div>
+
+      <footer class="footer">
+        100% local processing • no screenshots • GPL-3.0
+      </footer>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>

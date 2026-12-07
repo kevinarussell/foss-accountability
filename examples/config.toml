@@ -1,0 +1,129 @@
+# foss-accountability example configuration (POC)
+# Copy to ~/.config/foss-accountability/config.toml or pass via --config
+
+[dns]
+# Set to false when running purely as a Pi-hole v6 sidecar
+enabled = true
+# Local DNS listener address (use port 5353 for rootless POC testing)
+listen_addr = "127.0.0.1:5353"
+# Upstream DNS server to forward allowed queries to
+upstream_addr = "1.1.1.1:53"
+# Upstream query timeout in milliseconds
+upstream_timeout_ms = 3000
+# Action when a domain matches a blocklist: "block" (opt-in friction) or "log_only"
+mode = "block"
+# How blocked DNS queries respond when mode = "block": "zero_ip" (0.0.0.0 / ::) or "nxdomain"
+block_response = "zero_ip"
+
+[ipc]
+# Local-only HTTP API for CLI tools and the browser extension
+listen_addr = "127.0.0.1:38421"
+
+[friction]
+# Countdown seconds on the browser extension's opt-in "pause & reflect" screen
+pause_seconds = 15
+
+[storage]
+# Leave omitted to use standard OS data directory (~/.local/share/foss-accountability/state.db)
+# db_path = "/tmp/foss-accountability.db"
+# Automatically purge resolved events older than this many days
+event_retention_days = 30
+
+[privacy]
+# Domains excluded from ALL logging, queueing, and inspection (exact or subdomain match).
+# Changes to this list are recorded as a transparent ConfigChanged audit event.
+excluded_domains = [
+    "1password.com",
+    "bitwarden.com",
+    "chase.com",
+    "vanguard.com",
+    "mychart.com",
+]
+
+[filters]
+# Managed community porn/NSFW blocklists downloaded locally via `foss-accountability update-lists`.
+# Defaults: OISD NSFW (low false positives, broad coverage) + StevenBlack porn-only.
+[[filters.blocklist_sources]]
+name = "oisd-nsfw"
+url = "https://nsfw.oisd.nl/domainswild2"
+enabled = true
+
+[[filters.blocklist_sources]]
+name = "stevenblack-porn"
+url = "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/porn-only/hosts"
+enabled = true
+
+[[filters.blocklist_sources]]
+name = "hagezi-nsfw"
+url = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/nsfw.txt"
+enabled = false
+
+# Additional static local domain blocklists (hosts, wildcard, adblock, or plain format)
+blocklist_files = [
+    "examples/blocklist.txt",
+]
+# Inline blocked domains (in addition to blocklist_files)
+blocked_domains = []
+# Gray-area domains monitored via browser extension context (not blocked at DNS level)
+watchlist_domains = [
+    "reddit.com",
+    "x.com",
+    "twitter.com",
+]
+# Stage 1 fast trigger keywords (Aho-Corasick). Hits queue snippets for Stage 2 context review.
+trigger_keywords = [
+    "nsfw",
+    "explicit",
+    "porn",
+    "xxx",
+    "onlyfans",
+    "adult video",
+    "casino",
+    "sportsbook",
+]
+
+[classifier]
+# "auto" (use local neural model if downloaded, else heuristic), "embedding", or "heuristic"
+backend = "auto"
+# Lightweight Hugging Face BERT embedding model (run `foss-accountability download-model`)
+model_repo = "sentence-transformers/all-MiniLM-L6-v2"
+# Temperature for zero-shot cosine-similarity softmax (lower = sharper)
+temperature = 0.08
+# How often the Stage 2 local classifier drains the pending queue (seconds)
+worker_interval_secs = 30
+# Minimum confidence [0.0, 1.0] required to record a flagged event
+confidence_threshold = 0.65
+# Heartbeat interval recorded locally for uptime / tamper-evidence (seconds)
+heartbeat_interval_secs = 60
+
+[notifications]
+# Automatic scheduled digest delivery while the daemon runs (hours; 0 = manual CLI only)
+digest_interval_hours = 24
+# Set true to only notify when there are flagged events or policy changes
+only_on_alert = false
+
+[notifications.ntfy]
+enabled = false
+# Works with https://ntfy.sh or any self-hosted ntfy server
+server_url = "https://ntfy.sh"
+# Private topic shared with your accountability partner
+topic = ""
+# Recommended: provide your ntfy Bearer token via env var or a chmod 600 token file
+token_env = "FOSS_ACCOUNTABILITY_NTFY_TOKEN"
+# token_file = "/home/you/.config/foss-accountability/ntfy.token"
+priority_clear = "low"
+priority_alert = "high"
+
+[pihole]
+# Enable the Pi-hole v6 REST API watcher sidecar (run `foss-accountability pihole-setup`)
+enabled = false
+api_url = "http://127.0.0.1:80"
+# App Password resolved automatically from ~/.config/foss-accountability/pihole.password or this env var
+password_env = "FOSS_ACCOUNTABILITY_PIHOLE_PASSWORD"
+# Dedicated Pi-hole group for opt-in accountability blocking & tamper auditing
+group_name = "accountability"
+# Opt-in LAN clients (IPs or hostnames) to monitor. Ignored devices stay 100% private.
+monitored_clients = []
+# Set true ONLY on a single-user / dedicated Tailscale network
+monitor_all_clients = false
+poll_interval_secs = 30

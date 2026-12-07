@@ -110,6 +110,12 @@ Monitor opted-in devices across your entire LAN (phones, iOS, tablets, TVs) whil
 - **Bare-metal systemd unit:** [packaging/linux/foss-accountability-pihole.service](packaging/linux/foss-accountability-pihole.service)
 - **Docker Compose stack:** [packaging/docker/Dockerfile](packaging/docker/Dockerfile) & [packaging/docker/docker-compose.pihole.yml](packaging/docker/docker-compose.pihole.yml)
 
+## Android Control Plane
+
+See [android/README.md](android/README.md) for the native Kotlin + Jetpack Compose (Material 3) control-plane app:
+- Tracks accountability partners' `ntfy` feeds with native Android push notifications via `WorkManager` (zero Google Firebase / FCM).
+- Mirrors your own outgoing `ntfy` topic and connects directly to your Linux desktop or Pi-hole sidecar over Tailscale/LAN.
+
 ## License
 
 GNU General Public License v3.0 or later ([LICENSE](LICENSE)).

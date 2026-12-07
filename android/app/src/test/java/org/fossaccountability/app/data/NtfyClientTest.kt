@@ -10,12 +10,14 @@ import org.junit.Test
 class NtfyClientTest {
     @Test
     fun parsesFossAcctPairingUri() {
-        val uri = "fossacct://pair?url=https%3A%2F%2Fntfy.sh%2Ffa-abcdef0123456789&name=Kevin%27s%20Linux&role=partner"
+        val uri =
+            "fossacct://pair?url=https%3A%2F%2Fntfy.sh%2Ffa-abcdef0123456789&name=Kevin%27s%20Linux&role=partner&key=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
         val parsed = NtfyClient.parsePairingPayload(uri)
         assertNotNull(parsed)
         assertEquals("https://ntfy.sh", parsed!!.serverUrl)
         assertEquals("fa-abcdef0123456789", parsed.topic)
         assertEquals("Kevin's Linux", parsed.name)
+        assertEquals("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8", parsed.e2eeKey)
         assertFalse(parsed.isSelf)
         assertEquals("", parsed.token)
     }

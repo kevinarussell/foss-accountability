@@ -1,13 +1,17 @@
 use foss_accountability_core::config::NtfyConfig;
-use foss_accountability_core::digest::{DigestReport, Notifier};
+use foss_accountability_core::crypto;
+use foss_accountability_core::digest::{DigestReport, Notifier, StructuredPayloadV1};
 use foss_accountability_core::error::{CoreError, Result};
 
-/// Delivers privacy-preserving Markdown accountability digests to an ntfy topic
-/// (works with https://ntfy.sh or any self-hosted ntfy server).
+/// Delivers compact structured JSON accountability payloads to an ntfy topic.
+/// When an E2EE symmetric key is configured (`~/.config/foss-accountability/e2ee.key` or config/env),
+/// payloads are encrypted end-to-end with AES-256-GCM and sent with neutral headers so the ntfy
+/// relay learns zero metadata about alert status, domains, or counts.
 pub struct NtfyNotifier {
     server_url: String,
     topic: String,
     token: Option<String>,
+    e2ee_key: Option<String>,
     priority_clear: String,
     priority_alert: String,
 }
@@ -29,10 +33,17 @@ impl NtfyNotifier {
         }
 
         let token = cfg.resolve_token()?;
+        let e2ee_key = cfg.resolve_e2ee_key()?;
+        if let Some(ref k) = e2ee_key {
+            // Validate key length/encoding eagerly before attempting delivery.
+            crypto::decode_symmetric_key(k)?;
+        }
+
         Ok(Self {
             server_url,
             topic,
             token,
+            e2ee_key,
             priority_clear: cfg.priority_clear.clone(),
             priority_alert: cfg.priority_alert.clone(),
         })
@@ -42,28 +53,67 @@ impl NtfyNotifier {
         format!("{}/{}", self.server_url, self.topic)
     }
 
-    pub fn send_test_ping(&self) -> Result<()> {
-        self.post_message(
-            "foss-accountability: Test Notification",
-            &self.priority_clear,
-            "shield,white_check_mark",
-            "Connection to **foss-accountability** works! Digests will be delivered here with metadata summaries only (no raw browsing history or screenshots).",
-        )
+    pub fn is_encrypted(&self) -> bool {
+        self.e2ee_key.is_some()
     }
 
-    fn post_message(&self, title: &str, priority: &str, tags: &str, body: &str) -> Result<()> {
+    pub fn send_test_ping(&self) -> Result<()> {
+        let payload = StructuredPayloadV1::test_ping();
+        self.send_structured(&payload, false)
+    }
+
+    fn send_structured(&self, payload: &StructuredPayloadV1, is_alert: bool) -> Result<()> {
+        let plaintext_json = serde_json::to_string(payload)?;
+
+        let (title, priority, tags, wire_body) = if let Some(ref key) = self.e2ee_key {
+            let envelope = crypto::encrypt_json(key, &plaintext_json)?;
+            let env_json = serde_json::to_string(&envelope)?;
+            // Zero-knowledge relay: neutral title & priority so ntfy never sees alert status or counts.
+            (
+                "foss-accountability".to_string(),
+                "default".to_string(),
+                "lock".to_string(),
+                env_json,
+            )
+        } else {
+            let (title, priority, tags) = if payload.kind == "test_ping" {
+                (
+                    "foss-accountability: Test Ping".to_string(),
+                    self.priority_clear.clone(),
+                    "shield,white_check_mark".to_string(),
+                )
+            } else if !is_alert {
+                (
+                    format!("foss-accountability: All clear ({}h)", payload.window_hours),
+                    self.priority_clear.clone(),
+                    "white_check_mark,shield".to_string(),
+                )
+            } else {
+                (
+                    format!(
+                        "foss-accountability: {} flagged, {} policy change(s) ({}h)",
+                        payload.flagged.len(),
+                        payload.config_changes.len(),
+                        payload.window_hours
+                    ),
+                    self.priority_alert.clone(),
+                    "warning,shield".to_string(),
+                )
+            };
+            (title, priority, tags, plaintext_json)
+        };
+
         let url = self.endpoint_url();
         let mut req = ureq::post(&url)
-            .header("Title", title)
-            .header("Priority", priority)
-            .header("Tags", tags)
-            .header("Markdown", "yes");
+            .header("Title", &title)
+            .header("Priority", &priority)
+            .header("Tags", &tags);
 
         if let Some(ref token) = self.token {
             req = req.header("Authorization", &format!("Bearer {token}"));
         }
 
-        req.send(body)
+        req.send(&wire_body)
             .map_err(|e| CoreError::Notification(format!("ntfy POST {url} failed: {e}")))?;
 
         Ok(())
@@ -72,27 +122,8 @@ impl NtfyNotifier {
 
 impl Notifier for NtfyNotifier {
     fn send(&self, report: &DigestReport) -> Result<()> {
-        let (title, priority, tags) = if report.is_all_clear() {
-            (
-                format!("foss-accountability: All clear ({}h)", report.window_hours),
-                self.priority_clear.as_str(),
-                "white_check_mark,shield",
-            )
-        } else {
-            (
-                format!(
-                    "foss-accountability: {} flagged, {} policy change(s) ({}h)",
-                    report.flagged_groups.len(),
-                    report.config_changes.len(),
-                    report.window_hours
-                ),
-                self.priority_alert.as_str(),
-                "warning,shield",
-            )
-        };
-
-        let body = report.render_markdown();
-        self.post_message(&title, priority, tags, &body)
+        let payload = StructuredPayloadV1::from_digest(report);
+        self.send_structured(&payload, !report.is_all_clear())
     }
 }
 
@@ -100,16 +131,18 @@ impl Notifier for NtfyNotifier {
 mod tests {
     use super::*;
     use chrono::Utc;
+    use foss_accountability_core::classifier::EventCategory;
+    use foss_accountability_core::crypto::{EncryptedEnvelope, decrypt_json, generate_symmetric_key};
+    use foss_accountability_core::digest::FlaggedGroup;
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::thread;
 
-    #[test]
-    fn sends_bearer_auth_headers_and_markdown_digest_to_ntfy() {
+    fn spawn_capture_server() -> (std::net::SocketAddr, thread::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
 
-        let server = thread::spawn(move || {
+        let handle = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut received = Vec::new();
             let mut buf = [0u8; 4096];
@@ -141,6 +174,13 @@ mod tests {
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
             String::from_utf8_lossy(&received).to_string()
         });
+        (addr, handle)
+    }
+
+    #[test]
+    fn sends_encrypted_structured_payload_with_zero_metadata_leakage() {
+        let (addr, server) = spawn_capture_server();
+        let sym_key = generate_symmetric_key().unwrap();
 
         let cfg = NtfyConfig {
             enabled: true,
@@ -149,11 +189,16 @@ mod tests {
             token: Some("tk_test_secret_123".to_string()),
             token_file: None,
             token_env: String::new(),
+            e2ee_key: Some(sym_key.clone()),
+            e2ee_key_file: None,
+            e2ee_key_env: String::new(),
             priority_clear: "low".to_string(),
             priority_alert: "high".to_string(),
         };
 
         let notifier = NtfyNotifier::from_config(&cfg).unwrap();
+        assert!(notifier.is_encrypted());
+
         let report = DigestReport {
             generated_at: Utc::now(),
             window_start: Utc::now(),
@@ -163,18 +208,34 @@ mod tests {
             daemon_starts: 1,
             daemon_stops: 0,
             config_changes: vec![],
-            flagged_groups: vec![],
+            config_change_items: vec![],
+            flagged_groups: vec![FlaggedGroup {
+                domain: "secret-domain.invalid".into(),
+                category: EventCategory::Blocklist,
+                action: "dns_blocked".into(),
+                count: 2,
+                max_confidence: 1.0,
+            }],
             pending_snippets_remaining: 0,
         };
 
         notifier.send(&report).unwrap();
         let raw_http = server.join().unwrap();
 
-        assert!(raw_http.starts_with("POST /my-private-topic HTTP/1.1"), "got: {raw_http}");
-        let lower = raw_http.to_ascii_lowercase();
-        assert!(lower.contains("authorization: bearer tk_test_secret_123"), "got: {raw_http}");
-        assert!(lower.contains("markdown: yes"), "got: {raw_http}");
-        assert!(lower.contains("priority: low"), "got: {raw_http}");
-        assert!(raw_http.contains("# Accountability Digest"), "got: {raw_http}");
+        // Relay must NOT see the flagged domain or alert count in headers or body!
+        assert!(!raw_http.contains("secret-domain.invalid"), "domain leaked to relay: {raw_http}");
+        assert!(!raw_http.contains("flagged"), "alert status leaked to relay: {raw_http}");
+        assert!(raw_http.to_ascii_lowercase().contains("authorization: bearer tk_test_secret_123"));
+
+        let (_, body) = raw_http.split_once("\r\n\r\n").unwrap();
+        let envelope: EncryptedEnvelope = serde_json::from_str(body).unwrap();
+        let decrypted = decrypt_json(&sym_key, &envelope).unwrap();
+        let parsed: StructuredPayloadV1 = serde_json::from_str(&decrypted).unwrap();
+
+        assert_eq!(parsed.schema, "foss-accountability.digest.v1");
+        assert_eq!(parsed.status, "review");
+        assert_eq!(parsed.flagged.len(), 1);
+        assert_eq!(parsed.flagged[0].domain, "secret-domain.invalid");
+        assert_eq!(parsed.flagged[0].count, 2);
     }
 }

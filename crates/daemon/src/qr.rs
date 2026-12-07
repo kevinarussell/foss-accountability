@@ -3,11 +3,13 @@ use qrcode::QrCode;
 use qrcode::render::unicode;
 
 /// Builds a `fossacct://pair?...` URI recognized by the Android control-plane QR scanner.
-/// By default, tokens are omitted from QR codes unless the user explicitly passes `--include-token`.
+/// Includes the 256-bit symmetric E2EE key for an effortless in-person partner handshake.
+/// ntfy Bearer tokens are omitted unless explicitly requested via `--include-token`.
 pub fn build_pairing_uri(
     subscribe_url: &str,
     name: Option<&str>,
     is_self: bool,
+    e2ee_key: Option<&str>,
     token: Option<&str>,
 ) -> String {
     let mut parts = vec![format!("url={}", percent_encode(subscribe_url))];
@@ -15,6 +17,9 @@ pub fn build_pairing_uri(
         parts.push(format!("name={}", percent_encode(n)));
     }
     parts.push(format!("role={}", if is_self { "self" } else { "partner" }));
+    if let Some(k) = e2ee_key.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("key={}", percent_encode(k)));
+    }
     if let Some(t) = token.map(str::trim).filter(|s| !s.is_empty()) {
         parts.push(format!("token={}", percent_encode(t)));
     }
@@ -53,16 +58,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builds_encoded_pairing_uri_and_renders_qr() {
+    fn builds_encoded_pairing_uri_with_e2ee_key_and_renders_qr() {
         let uri = build_pairing_uri(
             "https://ntfy.sh/fa-abcdef0123456789",
             Some("Kevin's Linux"),
             false,
+            Some("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"),
             None,
         );
         assert!(uri.starts_with("fossacct://pair?url=https%3A%2F%2Fntfy.sh%2Ffa-abcdef0123456789"));
         assert!(uri.contains("name=Kevin%27s%20Linux"));
         assert!(uri.contains("role=partner"));
+        assert!(uri.contains("key=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"));
         assert!(!uri.contains("token="));
 
         let qr = render_terminal_qr(&uri).unwrap();

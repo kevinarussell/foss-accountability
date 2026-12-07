@@ -111,6 +111,9 @@ topic = ""
 # Recommended: provide your ntfy Bearer token via env var or a chmod 600 token file
 token_env = "FOSS_ACCOUNTABILITY_NTFY_TOKEN"
 # token_file = "/home/you/.config/foss-accountability/ntfy.token"
+# 256-bit AES-256-GCM symmetric E2EE key (auto-generated at ~/.config/foss-accountability/e2ee.key by `setup`)
+e2ee_key_env = "FOSS_ACCOUNTABILITY_E2EE_KEY"
+# e2ee_key_file = "/home/you/.config/foss-accountability/e2ee.key"
 priority_clear = "low"
 priority_alert = "high"
 

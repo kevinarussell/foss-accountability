@@ -64,17 +64,13 @@ object NotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val cleanBody = msg.body
-            .replace("# ", "")
-            .replace("## ", "")
-            .replace("**", "")
-            .trim()
+        val (shortLine, expandedText) = formatNotificationCopy(msg)
 
         val notification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
-            .setContentTitle("${msg.feedName}: ${msg.title}")
-            .setContentText(cleanBody.lineSequence().firstOrNull().orEmpty())
-            .setStyle(NotificationCompat.BigTextStyle().bigText(cleanBody))
+            .setContentTitle("${msg.feedName} • ${msg.title}")
+            .setContentText(shortLine)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(expandedText))
             .setPriority(
                 if (msg.isAlert) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_LOW,
             )
@@ -83,5 +79,47 @@ object NotificationHelper {
             .build()
 
         NotificationManagerCompat.from(context).notify(msg.id.hashCode(), notification)
+    }
+
+    internal fun formatNotificationCopy(msg: DigestMessage): Pair<String, String> {
+        val structured = msg.structured
+        if (structured != null) {
+            if (structured.isTestPing) {
+                val text = if (msg.wasEncrypted) {
+                    "End-to-end encrypted channel verified."
+                } else {
+                    "Connection verified."
+                }
+                return text to text
+            }
+
+            if (!structured.isReviewNeeded) {
+                val line =
+                    "${structured.daemonHeartbeats} daemon • ${structured.extensionHeartbeats} browser check-ins • 0 flags"
+                return line to line
+            }
+
+            val bullets = mutableListOf<String>()
+            for (item in structured.flagged.take(5)) {
+                val countSuffix = if (item.count > 1) ", ${item.count}×" else ""
+                bullets += "• ${item.domain} (${item.category}$countSuffix)"
+            }
+            if (structured.flagged.size > 5) {
+                bullets += "• +${structured.flagged.size - 5} more flagged domain(s)"
+            }
+            for (change in structured.configChanges.take(3)) {
+                bullets += "• Policy: ${change.summary}"
+            }
+            val shortLine = structured.compactSummaryLine()
+            return shortLine to bullets.joinToString("\n")
+        }
+
+        val clean = msg.body
+            .replace("# ", "")
+            .replace("## ", "")
+            .replace("**", "")
+            .trim()
+        val firstLine = clean.lineSequence().firstOrNull().orEmpty()
+        return firstLine to clean
     }
 }

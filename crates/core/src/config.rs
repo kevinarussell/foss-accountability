@@ -144,12 +144,18 @@ pub struct NtfyConfig {
     pub server_url: String,
     /// Topic name shared with your accountability partner.
     pub topic: String,
-    /// Direct Bearer token (e.g. `tk_...`). Prefer `token_env` or `token_file` if sharing config.
+    /// Direct Bearer token (e.g. `tk_...`). Prefer `token_file` or `token_env` if sharing config.
     pub token: Option<String>,
     /// Path to a local file containing the ntfy Bearer token.
     pub token_file: Option<PathBuf>,
     /// Environment variable name holding the ntfy Bearer token.
     pub token_env: String,
+    /// Optional inline 256-bit base64url symmetric key for AES-256-GCM E2EE over ntfy.
+    pub e2ee_key: Option<String>,
+    /// Optional path to a `chmod 600` file containing the 256-bit E2EE symmetric key.
+    pub e2ee_key_file: Option<PathBuf>,
+    /// Environment variable name holding the 256-bit E2EE symmetric key.
+    pub e2ee_key_env: String,
     pub priority_clear: String,
     pub priority_alert: String,
 }
@@ -163,6 +169,9 @@ impl Default for NtfyConfig {
             token: None,
             token_file: None,
             token_env: "FOSS_ACCOUNTABILITY_NTFY_TOKEN".to_string(),
+            e2ee_key: None,
+            e2ee_key_file: None,
+            e2ee_key_env: "FOSS_ACCOUNTABILITY_E2EE_KEY".to_string(),
             priority_clear: "low".to_string(),
             priority_alert: "high".to_string(),
         }
@@ -187,6 +196,59 @@ impl NtfyConfig {
         } else {
             PathBuf::from("ntfy.token")
         }
+    }
+
+    /// Default location for a `chmod 600` 256-bit AES-256-GCM symmetric key file alongside `config.toml`.
+    pub fn default_e2ee_key_path() -> PathBuf {
+        if let Some(dirs) = ProjectDirs::from("org", "foss-accountability", "foss-accountability") {
+            dirs.config_dir().join("e2ee.key")
+        } else {
+            PathBuf::from("e2ee.key")
+        }
+    }
+
+    /// Resolves the 256-bit symmetric E2EE key in precedence order:
+    /// 1. `e2ee_key` in config
+    /// 2. `e2ee_key_file` contents
+    /// 3. default file `~/.config/foss-accountability/e2ee.key` if present
+    /// 4. environment variable `e2ee_key_env`
+    pub fn resolve_e2ee_key(&self) -> Result<Option<String>> {
+        if let Some(ref k) = self.e2ee_key {
+            let trimmed = k.trim();
+            if !trimmed.is_empty() {
+                return Ok(Some(trimmed.to_string()));
+            }
+        }
+        if let Some(ref path) = self.e2ee_key_file {
+            let raw = fs::read_to_string(path).map_err(|source| CoreError::Io {
+                path: Some(path.clone()),
+                source,
+            })?;
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return Ok(Some(trimmed.to_string()));
+            }
+        }
+        let default_file = Self::default_e2ee_key_path();
+        if default_file.is_file() {
+            let raw = fs::read_to_string(&default_file).map_err(|source| CoreError::Io {
+                path: Some(default_file),
+                source,
+            })?;
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return Ok(Some(trimmed.to_string()));
+            }
+        }
+        if !self.e2ee_key_env.trim().is_empty()
+            && let Ok(val) = std::env::var(self.e2ee_key_env.trim())
+        {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Ok(Some(trimmed.to_string()));
+            }
+        }
+        Ok(None)
     }
 
     pub fn subscribe_url(&self) -> Option<String> {

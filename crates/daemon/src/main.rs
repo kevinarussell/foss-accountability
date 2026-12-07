@@ -18,7 +18,8 @@ use clap::{Parser, Subcommand};
 use foss_accountability_core::classifier::{
     ClassificationInput, EventCategory, build_classifier,
 };
-use foss_accountability_core::config::{Config, PiholeConfig, generate_ntfy_topic};
+use foss_accountability_core::config::{Config, NtfyConfig, PiholeConfig, generate_ntfy_topic};
+use foss_accountability_core::crypto::generate_symmetric_key;
 use foss_accountability_core::digest::{FileNotifier, Notifier, StdoutNotifier, build_digest};
 use foss_accountability_core::domain::DomainSet;
 use foss_accountability_core::stage1::{PageDecision, Stage1Engine};
@@ -52,11 +53,15 @@ enum Commands {
     /// Run the local DNS proxy, IPC API, and periodic Stage 2 classifier daemon
     Run,
 
-    /// Streamlined one-command setup: generate config & high-entropy ntfy topic, fetch porn blocklists & neural model, and verify delivery
+    /// Streamlined one-command setup: generate config, high-entropy ntfy topic & E2EE key, fetch porn blocklists & neural model, and verify delivery
     Setup {
         /// Generate a brand-new high-entropy ntfy topic even if config already has one
         #[arg(long)]
         rotate_topic: bool,
+
+        /// Generate a brand-new 256-bit AES-256-GCM symmetric E2EE key
+        #[arg(long)]
+        rotate_key: bool,
 
         /// Skip downloading community blocklists
         #[arg(long)]
@@ -146,7 +151,7 @@ enum Commands {
         skip_pihole_lists: bool,
     },
 
-    /// Print a scannable terminal QR code for pairing your Android control plane or partner
+    /// Print a scannable terminal QR code for in-person pairing (topic + 256-bit E2EE symmetric key)
     PairQr {
         /// Display name embedded in the pairing QR code (e.g. your first name or device name)
         #[arg(long)]
@@ -155,6 +160,10 @@ enum Commands {
         /// Generate a QR code for your own outgoing transparency mirror (`role=self`)
         #[arg(long = "self")]
         is_self: bool,
+
+        /// Generate and save a fresh 256-bit E2EE symmetric key before rendering the QR code
+        #[arg(long)]
+        rotate_key: bool,
 
         /// Include your ntfy Bearer token in the QR code (warning: do not screenshot or share publicly)
         #[arg(long)]
@@ -224,12 +233,14 @@ async fn main() -> Result<()> {
         Commands::InitConfig { output, force } => cmd_init_config(output, force),
         Commands::Setup {
             rotate_topic,
+            rotate_key,
             skip_lists,
             skip_model,
             skip_notify,
         } => cmd_setup(
             cli.config.as_deref(),
             rotate_topic,
+            rotate_key,
             skip_lists,
             skip_model,
             skip_notify,
@@ -278,11 +289,12 @@ async fn main() -> Result<()> {
         Commands::PairQr {
             name,
             is_self,
+            rotate_key,
             include_token,
             raw_url,
         } => {
             let cfg = Config::load_or_default(cli.config.as_deref())?;
-            cmd_pair_qr(&cfg, name, is_self, include_token, raw_url)
+            cmd_pair_qr(&cfg, name, is_self, rotate_key, include_token, raw_url)
         }
         Commands::UpdateLists => {
             let cfg = Config::load_or_default(cli.config.as_deref())?;
@@ -314,6 +326,36 @@ async fn main() -> Result<()> {
     }
 }
 
+fn ensure_local_e2ee_key(cfg: &NtfyConfig, rotate: bool) -> Result<String> {
+    if !rotate
+        && let Some(existing) = cfg.resolve_e2ee_key()?
+    {
+        return Ok(existing);
+    }
+
+    let key = generate_symmetric_key()?;
+    let dest = cfg
+        .e2ee_key_file
+        .clone()
+        .unwrap_or_else(NtfyConfig::default_e2ee_key_path);
+    if let Some(parent) = dest.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&dest, format!("{key}\n"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&dest, fs::Permissions::from_mode(0o600));
+    }
+    println!(
+        "==> Generated 256-bit AES-256-GCM E2EE key (chmod 600) at {}",
+        dest.display()
+    );
+    Ok(key)
+}
+
 fn cmd_init_config(output: Option<PathBuf>, force: bool) -> Result<()> {
     let dest = output.unwrap_or_else(Config::default_config_path);
     if dest.exists() && !force {
@@ -331,6 +373,7 @@ fn cmd_init_config(output: Option<PathBuf>, force: bool) -> Result<()> {
     let mut cfg = Config::default();
     cfg.notifications.ntfy.topic = generate_ntfy_topic()?;
     cfg.notifications.ntfy.enabled = true;
+    let _ = ensure_local_e2ee_key(&cfg.notifications.ntfy, false)?;
 
     let toml_str = cfg.to_toml_string()?;
     fs::write(&dest, toml_str)?;
@@ -345,6 +388,7 @@ fn cmd_init_config(output: Option<PathBuf>, force: bool) -> Result<()> {
 fn cmd_setup(
     config_path_opt: Option<&std::path::Path>,
     rotate_topic: bool,
+    rotate_key: bool,
     skip_lists: bool,
     skip_model: bool,
     skip_notify: bool,
@@ -372,6 +416,8 @@ fn cmd_setup(
         );
     }
 
+    let e2ee_key = ensure_local_e2ee_key(&cfg.notifications.ntfy, rotate_key)?;
+
     if config_dirty {
         if let Some(parent) = config_path.parent()
             && !parent.as_os_str().is_empty()
@@ -393,10 +439,17 @@ fn cmd_setup(
     }
 
     if !skip_notify && cfg.notifications.ntfy.enabled {
-        println!("\n==> Sending test notification via ntfy...");
+        println!("\n==> Sending encrypted test notification via ntfy...");
         let notifier = NtfyNotifier::from_config(&cfg.notifications.ntfy)?;
         notifier.send_test_ping()?;
-        println!("==> Test notification delivered!");
+        println!(
+            "==> Test notification delivered ({})!",
+            if notifier.is_encrypted() {
+                "AES-256-GCM E2EE"
+            } else {
+                "plaintext"
+            }
+        );
     }
 
     println!("\nSetup complete!");
@@ -406,9 +459,9 @@ fn cmd_setup(
             "  Partner ntfy topic:      {}",
             cfg.notifications.ntfy.topic
         );
-        let pairing_uri = qr::build_pairing_uri(&url, None, false, None);
+        let pairing_uri = qr::build_pairing_uri(&url, None, false, Some(&e2ee_key), None);
         if let Ok(rendered) = qr::render_terminal_qr(&pairing_uri) {
-            println!("\nScan with the FOSS Accountability Android app to pair:\n{rendered}");
+            println!("\nIn-person partner handshake — scan with the FOSS Accountability Android app:\n{rendered}");
         }
         println!("  (Run `foss-accountability pair-qr --name \"Your Name\"` anytime to reprint.)");
     }
@@ -420,6 +473,7 @@ fn cmd_pair_qr(
     config: &Config,
     name: Option<String>,
     is_self: bool,
+    rotate_key: bool,
     include_token: bool,
     raw_url: bool,
 ) -> Result<()> {
@@ -427,6 +481,7 @@ fn cmd_pair_qr(
         bail!("no ntfy topic configured yet; run `foss-accountability setup` first");
     };
 
+    let e2ee_key = ensure_local_e2ee_key(&config.notifications.ntfy, rotate_key)?;
     let token = if include_token {
         config.notifications.ntfy.resolve_token()?
     } else {
@@ -436,7 +491,13 @@ fn cmd_pair_qr(
     let payload = if raw_url {
         url.clone()
     } else {
-        qr::build_pairing_uri(&url, name.as_deref(), is_self, token.as_deref())
+        qr::build_pairing_uri(
+            &url,
+            name.as_deref(),
+            is_self,
+            Some(&e2ee_key),
+            token.as_deref(),
+        )
     };
 
     let rendered = qr::render_terminal_qr(&payload)?;
@@ -444,16 +505,19 @@ fn cmd_pair_qr(
     println!(
         "Mode:    {}",
         if raw_url {
-            "raw ntfy URL"
+            "raw ntfy URL (no E2EE key)"
         } else if is_self {
-            "Android Control Plane (My Outgoing Feed)"
+            "Android Control Plane — My Outgoing Feed (AES-256-GCM E2EE)"
         } else {
-            "Android Control Plane (Partner Feed)"
+            "Android Control Plane — In-Person Partner Handshake (AES-256-GCM E2EE)"
         }
     );
     println!("Web URL: {url}");
+    if !raw_url {
+        println!("Note:    This QR contains your symmetric E2EE key for an in-person scan — do not post publicly.");
+    }
     if include_token && token.is_some() {
-        println!("Warning: This QR code contains your ntfy Bearer token — do not share publicly.");
+        println!("Warning: This QR also contains your ntfy Bearer token.");
     }
     Ok(())
 }
@@ -674,7 +738,15 @@ fn cmd_digest(
     if send {
         let ntfy = NtfyNotifier::from_config(&config.notifications.ntfy)?;
         ntfy.send(&report)?;
-        println!("Delivered digest to ntfy ({})", ntfy.endpoint_url());
+        println!(
+            "Delivered digest to ntfy ({}) [{}]",
+            ntfy.endpoint_url(),
+            if ntfy.is_encrypted() {
+                "AES-256-GCM E2EE"
+            } else {
+                "plaintext structured JSON"
+            }
+        );
     }
     Ok(())
 }

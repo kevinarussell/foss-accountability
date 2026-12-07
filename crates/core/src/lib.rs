@@ -1,5 +1,6 @@
 pub mod classifier;
 pub mod config;
+pub mod crypto;
 pub mod digest;
 pub mod domain;
 pub mod error;

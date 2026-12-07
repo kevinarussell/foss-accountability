@@ -6,6 +6,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.fossaccountability.app.model.DigestMessage
 import org.fossaccountability.app.model.PartnerFeed
+import org.fossaccountability.app.model.StructuredDigestPayload
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
@@ -17,6 +18,7 @@ data class PairingPayload(
     val topic: String,
     val name: String = "",
     val isSelf: Boolean = false,
+    val e2eeKey: String = "",
     val token: String = "",
 )
 
@@ -33,7 +35,8 @@ private data class NtfyRawEvent(
 
 /**
  * Lightweight FOSS ntfy JSON polling client (no Google FCM required).
- * Uses `GET {server}/{topic}/json?poll=1&since={lastId|24h}` with optional Bearer auth.
+ * Transparently decrypts AES-256-GCM envelopes using the partner's symmetric key and decodes
+ * structured `foss-accountability.digest.v1` JSON payloads.
  */
 class NtfyClient(
     private val http: OkHttpClient = OkHttpClient.Builder()
@@ -46,7 +49,7 @@ class NtfyClient(
     companion object {
         /**
          * Parses a scanned QR code or pasted link:
-         * - `fossacct://pair?url=https%3A%2F%2Fntfy.sh%2Ffa-...&name=Kevin&role=partner&token=...`
+         * - `fossacct://pair?url=https%3A%2F%2Fntfy.sh%2Ffa-...&name=Kevin&role=partner&key=...&token=...`
          * - `https://ntfy.sh/fa-...`
          * - bare topic `fa-...`
          */
@@ -66,6 +69,7 @@ class NtfyClient(
                         topic = topic,
                         name = params["name"].orEmpty(),
                         isSelf = params["role"].equals("self", ignoreCase = true),
+                        e2eeKey = params["key"].orEmpty(),
                         token = params["token"].orEmpty(),
                     )
                 }.getOrNull()
@@ -144,27 +148,115 @@ class NtfyClient(
                         runCatching { json.decodeFromString<NtfyRawEvent>(line) }.getOrNull()
                     }
                     .filter { it.event == "message" && it.id.isNotBlank() }
-                    .map { raw ->
-                        val title = raw.title?.takeIf { it.isNotBlank() } ?: "Accountability Digest"
-                        val msgBody = raw.message.orEmpty()
-                        val isAlert = raw.priority >= 4 ||
-                            raw.tags.any { it.equals("warning", ignoreCase = true) } ||
-                            title.contains("flagged", ignoreCase = true) ||
-                            msgBody.contains("Items to review", ignoreCase = true)
-
-                        DigestMessage(
-                            id = raw.id,
-                            feedId = feed.id,
-                            feedName = feed.name,
-                            isSelf = feed.isSelf,
-                            timestampEpochSec = raw.time,
-                            title = title,
-                            body = msgBody,
-                            priority = raw.priority,
-                            isAlert = isAlert,
-                        )
-                    }
+                    .map { raw -> decodeMessage(feed, raw) }
                     .toList()
             }
         }
+
+    private fun decodeMessage(feed: PartnerFeed, raw: NtfyRawEvent): DigestMessage {
+        val rawBody = raw.message.orEmpty()
+        val envelope = CryptoBox.parseEnvelope(rawBody)
+
+        if (envelope != null) {
+            if (feed.e2eeKey.isBlank()) {
+                return DigestMessage(
+                    id = raw.id,
+                    feedId = feed.id,
+                    feedName = feed.name,
+                    isSelf = feed.isSelf,
+                    timestampEpochSec = raw.time,
+                    title = "Encrypted digest (key required)",
+                    body = "Scan ${feed.name}'s pairing QR code to add the symmetric E2EE key.",
+                    priority = 3,
+                    isAlert = false,
+                    wasEncrypted = true,
+                    decryptionFailed = true,
+                )
+            }
+
+            val decrypted = CryptoBox.decryptEnvelope(feed.e2eeKey, envelope).getOrNull()
+            if (decrypted == null) {
+                return DigestMessage(
+                    id = raw.id,
+                    feedId = feed.id,
+                    feedName = feed.name,
+                    isSelf = feed.isSelf,
+                    timestampEpochSec = raw.time,
+                    title = "Unable to decrypt digest",
+                    body = "Key mismatch or rotated key — re-scan ${feed.name}'s pairing QR code.",
+                    priority = 4,
+                    isAlert = true,
+                    wasEncrypted = true,
+                    decryptionFailed = true,
+                )
+            }
+
+            return buildFromPlaintext(feed, raw, decrypted, wasEncrypted = true)
+        }
+
+        return buildFromPlaintext(feed, raw, rawBody, wasEncrypted = false)
+    }
+
+    private fun buildFromPlaintext(
+        feed: PartnerFeed,
+        raw: NtfyRawEvent,
+        plaintext: String,
+        wasEncrypted: Boolean,
+    ): DigestMessage {
+        val structured = parseStructuredPayload(plaintext)
+        if (structured != null) {
+            val title = when {
+                structured.isTestPing -> "Connection verified"
+                structured.isReviewNeeded -> {
+                    val count = structured.flagged.size + structured.configChanges.size
+                    "$count item${if (count == 1) "" else "s"} to review (${structured.windowHours}h)"
+                }
+                else -> "All clear (${structured.windowHours}h)"
+            }
+            return DigestMessage(
+                id = raw.id,
+                feedId = feed.id,
+                feedName = feed.name,
+                isSelf = feed.isSelf,
+                timestampEpochSec = raw.time,
+                title = title,
+                body = structured.compactSummaryLine(),
+                priority = if (structured.isReviewNeeded) 4 else 2,
+                isAlert = structured.isReviewNeeded,
+                wasEncrypted = wasEncrypted,
+                decryptionFailed = false,
+                structured = structured,
+            )
+        }
+
+        // Graceful fallback for legacy plaintext/Markdown messages.
+        val title = raw.title?.takeIf { it.isNotBlank() } ?: "Accountability Digest"
+        val isAlert = raw.priority >= 4 ||
+            raw.tags.any { it.equals("warning", ignoreCase = true) } ||
+            title.contains("flagged", ignoreCase = true) ||
+            plaintext.contains("Items to review", ignoreCase = true)
+
+        return DigestMessage(
+            id = raw.id,
+            feedId = feed.id,
+            feedName = feed.name,
+            isSelf = feed.isSelf,
+            timestampEpochSec = raw.time,
+            title = title,
+            body = plaintext,
+            priority = raw.priority,
+            isAlert = isAlert,
+            wasEncrypted = wasEncrypted,
+        )
+    }
+
+    private fun parseStructuredPayload(raw: String): StructuredDigestPayload? {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("{") || !trimmed.contains("foss-accountability.digest.v1")) {
+            return null
+        }
+        return runCatching { json.decodeFromString<StructuredDigestPayload>(trimmed) }
+            .getOrNull()
+            ?.takeIf { it.schema == "foss-accountability.digest.v1" }
+    }
 }

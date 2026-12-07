@@ -10,13 +10,78 @@ data class PartnerFeed(
     val serverUrl: String = "https://ntfy.sh",
     val topic: String,
     val token: String = "",
+    val e2eeKey: String = "",
     val isSelf: Boolean = false,
     val lastSeenMessageId: String? = null,
 ) {
+    val isEncrypted: Boolean
+        get() = e2eeKey.isNotBlank()
+
     fun subscribeUrl(): String {
         val base = serverUrl.trim().trimEnd('/')
         val cleanTopic = topic.trim().trimStart('/')
         return "$base/$cleanTopic"
+    }
+}
+
+@Serializable
+data class StructuredConfigChange(
+    val at: String = "",
+    val summary: String = "",
+)
+
+@Serializable
+data class StructuredFlaggedItem(
+    val domain: String = "",
+    val category: String = "",
+    val action: String = "",
+    val count: Int = 1,
+    @SerialName("max_confidence") val maxConfidence: Float = 0f,
+)
+
+/**
+ * Mirrors Rust `StructuredPayloadV1` (`foss-accountability.digest.v1`).
+ * Drives clean, scannable UI cards and native notifications without raw Markdown blobs.
+ */
+@Serializable
+data class StructuredDigestPayload(
+    val schema: String = "",
+    val kind: String = "digest",
+    @SerialName("generated_at") val generatedAt: String = "",
+    @SerialName("window_hours") val windowHours: Int = 24,
+    val status: String = "all_clear",
+    @SerialName("daemon_heartbeats") val daemonHeartbeats: Long = 0,
+    @SerialName("extension_heartbeats") val extensionHeartbeats: Long = 0,
+    @SerialName("daemon_starts") val daemonStarts: Int = 0,
+    @SerialName("daemon_stops") val daemonStops: Int = 0,
+    @SerialName("pending_snippets_remaining") val pendingSnippetsRemaining: Long = 0,
+    @SerialName("config_changes") val configChanges: List<StructuredConfigChange> = emptyList(),
+    val flagged: List<StructuredFlaggedItem> = emptyList(),
+    val note: String? = null,
+) {
+    val isReviewNeeded: Boolean
+        get() = status == "review" || flagged.isNotEmpty() || configChanges.isNotEmpty()
+
+    val isTestPing: Boolean
+        get() = kind == "test_ping"
+
+    fun compactSummaryLine(): String {
+        if (isTestPing) {
+            return note?.takeIf { it.isNotBlank() } ?: "Encrypted connection verified"
+        }
+        val reviewCount = flagged.size + configChanges.size
+        return if (reviewCount == 0) {
+            "All clear (${windowHours}h) • $daemonHeartbeats daemon • $extensionHeartbeats browser"
+        } else {
+            val parts = mutableListOf<String>()
+            if (flagged.isNotEmpty()) {
+                parts += "${flagged.size} flagged domain${if (flagged.size == 1) "" else "s"}"
+            }
+            if (configChanges.isNotEmpty()) {
+                parts += "${configChanges.size} policy change${if (configChanges.size == 1) "" else "s"}"
+            }
+            parts.joinToString(" • ") + " (${windowHours}h)"
+        }
     }
 }
 
@@ -31,6 +96,9 @@ data class DigestMessage(
     val body: String,
     val priority: Int = 3,
     val isAlert: Boolean = false,
+    val wasEncrypted: Boolean = false,
+    val decryptionFailed: Boolean = false,
+    val structured: StructuredDigestPayload? = null,
 )
 
 @Serializable

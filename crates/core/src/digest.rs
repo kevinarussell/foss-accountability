@@ -9,6 +9,14 @@ use crate::classifier::EventCategory;
 use crate::error::{CoreError, Result};
 use crate::storage::{EventType, Storage};
 
+pub const DIGEST_SCHEMA_V1: &str = "foss-accountability.digest.v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigChangeItem {
+    pub at: DateTime<Utc>,
+    pub summary: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FlaggedGroup {
     pub domain: String,
@@ -16,6 +24,68 @@ pub struct FlaggedGroup {
     pub action: String,
     pub count: usize,
     pub max_confidence: f32,
+}
+
+/// Compact, strongly-typed JSON payload transmitted (typically AES-256-GCM encrypted)
+/// over ntfy so mobile/desktop clients render streamlined structured summaries instead of text blobs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StructuredPayloadV1 {
+    pub schema: String,
+    pub kind: String,
+    pub generated_at: DateTime<Utc>,
+    pub window_hours: i64,
+    pub status: String,
+    pub daemon_heartbeats: u64,
+    pub extension_heartbeats: u64,
+    pub daemon_starts: usize,
+    pub daemon_stops: usize,
+    pub pending_snippets_remaining: u64,
+    pub config_changes: Vec<ConfigChangeItem>,
+    pub flagged: Vec<FlaggedGroup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl StructuredPayloadV1 {
+    pub fn from_digest(report: &DigestReport) -> Self {
+        Self {
+            schema: DIGEST_SCHEMA_V1.to_string(),
+            kind: "digest".to_string(),
+            generated_at: report.generated_at,
+            window_hours: report.window_hours,
+            status: if report.is_all_clear() {
+                "all_clear".to_string()
+            } else {
+                "review".to_string()
+            },
+            daemon_heartbeats: report.daemon_heartbeats,
+            extension_heartbeats: report.extension_heartbeats,
+            daemon_starts: report.daemon_starts,
+            daemon_stops: report.daemon_stops,
+            pending_snippets_remaining: report.pending_snippets_remaining,
+            config_changes: report.config_change_items.clone(),
+            flagged: report.flagged_groups.clone(),
+            note: None,
+        }
+    }
+
+    pub fn test_ping() -> Self {
+        Self {
+            schema: DIGEST_SCHEMA_V1.to_string(),
+            kind: "test_ping".to_string(),
+            generated_at: Utc::now(),
+            window_hours: 0,
+            status: "all_clear".to_string(),
+            daemon_heartbeats: 0,
+            extension_heartbeats: 0,
+            daemon_starts: 0,
+            daemon_stops: 0,
+            pending_snippets_remaining: 0,
+            config_changes: Vec::new(),
+            flagged: Vec::new(),
+            note: Some("End-to-end connection verified.".to_string()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -28,6 +98,8 @@ pub struct DigestReport {
     pub daemon_starts: usize,
     pub daemon_stops: usize,
     pub config_changes: Vec<String>,
+    #[serde(default)]
+    pub config_change_items: Vec<ConfigChangeItem>,
     pub flagged_groups: Vec<FlaggedGroup>,
     pub pending_snippets_remaining: u64,
 }
@@ -108,6 +180,7 @@ pub fn build_digest(storage: &Storage, window_hours: i64) -> Result<DigestReport
     let mut daemon_starts = 0usize;
     let mut daemon_stops = 0usize;
     let mut config_changes = Vec::new();
+    let mut config_change_items = Vec::new();
     let mut grouped: BTreeMap<(String, String, String), FlaggedGroup> = BTreeMap::new();
 
     for ev in events {
@@ -120,6 +193,10 @@ pub fn build_digest(storage: &Storage, window_hours: i64) -> Result<DigestReport
                     ev.created_at.format("%Y-%m-%d %H:%M UTC"),
                     ev.summary
                 ));
+                config_change_items.push(ConfigChangeItem {
+                    at: ev.created_at,
+                    summary: ev.summary,
+                });
             }
             EventType::Flagged => {
                 let domain = ev.domain.unwrap_or_else(|| "<unknown>".to_string());
@@ -156,6 +233,7 @@ pub fn build_digest(storage: &Storage, window_hours: i64) -> Result<DigestReport
         daemon_starts,
         daemon_stops,
         config_changes,
+        config_change_items,
         flagged_groups: grouped.into_values().collect(),
         pending_snippets_remaining: stats.pending_snippets,
     })

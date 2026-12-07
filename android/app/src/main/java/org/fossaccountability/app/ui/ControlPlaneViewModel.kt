@@ -47,26 +47,37 @@ class ControlPlaneViewModel(app: Application) : AndroidViewModel(app) {
     fun addOrUpdateFeed(
         name: String,
         subscribeInput: String,
+        e2eeKey: String,
         token: String,
         isSelf: Boolean,
     ): String? {
-        val parsed = NtfyClient.parseSubscribeInput(subscribeInput)
+        val parsed = NtfyClient.parsePairingPayload(subscribeInput)
             ?: return "Enter a valid ntfy link (e.g. https://ntfy.sh/fa-...) or topic name."
 
-        val cleanName = name.trim().ifEmpty { if (isSelf) "My Devices" else "Partner" }
+        val effectiveKey = e2eeKey.trim().ifEmpty { parsed.e2eeKey }
+        val effectiveToken = token.trim().ifEmpty { parsed.token }
+        val cleanName = name.trim().ifEmpty {
+            parsed.name.ifEmpty { if (isSelf) "My Devices" else "Partner" }
+        }
         val feed = PartnerFeed(
             id = if (isSelf) "self" else UUID.randomUUID().toString(),
             name = cleanName,
-            serverUrl = parsed.first,
-            topic = parsed.second,
-            token = token.trim(),
+            serverUrl = parsed.serverUrl,
+            topic = parsed.topic,
+            token = effectiveToken,
+            e2eeKey = effectiveKey,
             isSelf = isSelf,
         )
         val next = store.upsertFeed(feed)
+        val e2eeTag = if (feed.isEncrypted) " (E2EE)" else ""
         _uiState.update {
             it.copy(
                 storeState = next,
-                bannerMessage = if (isSelf) "Saved your outgoing feed." else "Added partner $cleanName.",
+                bannerMessage = if (isSelf) {
+                    "Saved your outgoing feed$e2eeTag."
+                } else {
+                    "Added partner $cleanName$e2eeTag."
+                },
             )
         }
         refreshAll()

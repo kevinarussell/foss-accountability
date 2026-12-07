@@ -7,6 +7,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -22,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
@@ -63,6 +67,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.journeyapps.barcodescanner.ScanContract
@@ -73,10 +78,13 @@ import org.fossaccountability.app.model.DaemonRecentEventsResponse
 import org.fossaccountability.app.model.DaemonStatusSnapshot
 import org.fossaccountability.app.model.DigestMessage
 import org.fossaccountability.app.model.PartnerFeed
+import org.fossaccountability.app.model.StructuredDigestPayload
 import org.fossaccountability.app.notifications.NotificationHelper
+import org.fossaccountability.app.ui.theme.AccentBlue
 import org.fossaccountability.app.ui.theme.AmberWarn
 import org.fossaccountability.app.ui.theme.EmeraldOk
 import org.fossaccountability.app.ui.theme.RoseAlert
+import org.fossaccountability.app.ui.theme.SlateBg
 import org.fossaccountability.app.ui.theme.SlateOutline
 import java.text.DateFormat
 import java.util.Date
@@ -102,25 +110,27 @@ fun ControlPlaneApp(
         hasNotifPerm = granted
     }
 
+    fun applyPairing(raw: String) {
+        val parsed = NtfyClient.parsePairingPayload(raw) ?: return
+        if (parsed.isSelf) {
+            vm.addOrUpdateFeed(
+                name = parsed.name.ifBlank { "My Devices" },
+                subscribeInput = parsed.subscribeUrl,
+                e2eeKey = parsed.e2eeKey,
+                token = parsed.token,
+                isSelf = true,
+            )
+            selectedTab = 1
+        } else {
+            pendingPairing = parsed
+            showAddPartnerDialog = true
+        }
+    }
+
     val qrLauncher = rememberLauncherForActivityResult(
         contract = ScanContract(),
     ) { result ->
-        val raw = result.contents ?: return@rememberLauncherForActivityResult
-        val parsed = NtfyClient.parsePairingPayload(raw)
-        if (parsed != null) {
-            if (parsed.isSelf) {
-                vm.addOrUpdateFeed(
-                    name = parsed.name.ifBlank { "My Devices" },
-                    subscribeInput = parsed.subscribeUrl,
-                    token = parsed.token,
-                    isSelf = true,
-                )
-                selectedTab = 1
-            } else {
-                pendingPairing = parsed
-                showAddPartnerDialog = true
-            }
-        }
+        result.contents?.let { applyPairing(it) }
     }
 
     fun launchQrScan() {
@@ -134,21 +144,7 @@ fun ControlPlaneApp(
 
     LaunchedEffect(initialPairingUri) {
         if (!initialPairingUri.isNullOrBlank()) {
-            val parsed = NtfyClient.parsePairingPayload(initialPairingUri)
-            if (parsed != null) {
-                if (parsed.isSelf) {
-                    vm.addOrUpdateFeed(
-                        name = parsed.name.ifBlank { "My Devices" },
-                        subscribeInput = parsed.subscribeUrl,
-                        token = parsed.token,
-                        isSelf = true,
-                    )
-                    selectedTab = 1
-                } else {
-                    pendingPairing = parsed
-                    showAddPartnerDialog = true
-                }
-            }
+            applyPairing(initialPairingUri)
         }
     }
 
@@ -255,6 +251,7 @@ fun ControlPlaneApp(
                 0 -> PartnersTab(
                     partners = ui.storeState.feeds.filterNot { it.isSelf },
                     messages = ui.storeState.messages.filterNot { it.isSelf },
+                    onScanQr = { launchQrScan() },
                     onRemovePartner = { vm.removeFeed(it) },
                 )
 
@@ -275,8 +272,8 @@ fun ControlPlaneApp(
                     daemonToken = ui.storeState.daemonToken,
                     notifyOnAllClear = ui.storeState.notifyOnAllClear,
                     onScanSelfQr = { launchQrScan() },
-                    onSaveSelfFeed = { url, tok ->
-                        vm.addOrUpdateFeed("My Devices", url, tok, isSelf = true)
+                    onSaveSelfFeed = { url, key, tok ->
+                        vm.addOrUpdateFeed("My Devices", url, key, tok, isSelf = true)
                     },
                     onSaveDaemon = { url, tok -> vm.saveDaemonConfig(url, tok) },
                     onToggleAllClear = { vm.setNotifyOnAllClear(it) },
@@ -293,8 +290,8 @@ fun ControlPlaneApp(
                 pendingPairing = null
                 showAddPartnerDialog = false
             },
-            onAdd = { name, url, token ->
-                val err = vm.addOrUpdateFeed(name, url, token, isSelf = false)
+            onAdd = { name, url, key, token ->
+                val err = vm.addOrUpdateFeed(name, url, key, token, isSelf = false)
                 if (err == null) {
                     pendingPairing = null
                     showAddPartnerDialog = false
@@ -323,7 +320,7 @@ private fun PermissionCard(onRequest: () -> Unit) {
             Column(modifier = Modifier.weight(1f)) {
                 Text("Enable Push Notifications", fontWeight = FontWeight.SemiBold)
                 Text(
-                    "Receive native partner alerts without keeping ntfy open.",
+                    "Receive clean native partner alerts without keeping ntfy open.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -339,6 +336,7 @@ private fun PermissionCard(onRequest: () -> Unit) {
 private fun PartnersTab(
     partners: List<PartnerFeed>,
     messages: List<DigestMessage>,
+    onScanQr: () -> Unit,
     onRemovePartner: (String) -> Unit,
 ) {
     if (partners.isEmpty()) {
@@ -352,10 +350,16 @@ private fun PartnersTab(
             Text("No Accountability Partners Yet", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
             Text(
-                "Tap + to add a partner's ntfy subscribe link (e.g. https://ntfy.sh/fa-...). Background sync runs automatically and sends native Android notifications.",
+                "Pair in person by scanning your partner's terminal QR code (`foss-accountability pair-qr`). Your shared 256-bit E2EE key never leaves your devices.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Spacer(Modifier.height(16.dp))
+            Button(onClick = onScanQr) {
+                Icon(Icons.Default.QrCodeScanner, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Scan Partner QR Code")
+            }
         }
         return
     }
@@ -393,7 +397,8 @@ private fun PartnerCard(
 ) {
     val (pillText, pillColor) = when {
         latest == null -> "Awaiting digest" to MaterialTheme.colorScheme.onSurfaceVariant
-        latest.isAlert -> "Items to review" to RoseAlert
+        latest.decryptionFailed -> "Key needed" to AmberWarn
+        latest.isAlert -> "Review" to RoseAlert
         else -> "All clear" to EmeraldOk
     }
 
@@ -401,14 +406,21 @@ private fun PartnerCard(
         modifier = Modifier.fillMaxWidth(),
         border = BorderStroke(1.dp, SlateOutline),
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(partner.name, fontWeight = FontWeight.Bold)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(partner.name, fontWeight = FontWeight.Bold)
+                        if (partner.isEncrypted) {
+                            E2eeBadge()
+                        }
+                    }
                     Text(
                         partner.topic,
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -422,9 +434,9 @@ private fun PartnerCard(
                 }
             }
             if (latest != null) {
-                Spacer(Modifier.height(6.dp))
+                val summaryLine = latest.structured?.compactSummaryLine() ?: latest.title
                 Text(
-                    "${formatEpoch(latest.timestampEpochSec)} • ${latest.title}",
+                    "${formatEpoch(latest.timestampEpochSec)} • $summaryLine",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -477,9 +489,12 @@ private fun MyFeedTab(
                             Text("Configure in Settings")
                         }
                     } else if (daemonStatus != null) {
-                        Text(
-                            "Blocked DNS: ${daemonStatus.metrics.dnsQueriesBlocked} • Pending raw snippets: ${daemonStatus.storage.pendingSnippets} • Logged events: ${daemonStatus.storage.totalEvents}",
-                            style = MaterialTheme.typography.bodySmall,
+                        MetricRow(
+                            metrics = listOf(
+                                "${daemonStatus.metrics.dnsQueriesBlocked} blocked",
+                                "${daemonStatus.storage.pendingSnippets} raw snippets",
+                                "${daemonStatus.storage.totalEvents} events",
+                            ),
                         )
                         Text(
                             "Classifier: ${daemonStatus.classifier} • Policy: ${daemonStatus.blockedDomainsCount} blocked / ${daemonStatus.excludedDomainsCount} excluded",
@@ -521,7 +536,7 @@ private fun MyFeedTab(
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             Text(
-                                "${ev.source} • ${ev.action} • ${ev.summary}",
+                                "${ev.source} • ${ev.action}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -532,11 +547,19 @@ private fun MyFeedTab(
         }
 
         item {
-            Text(
-                if (selfFeed != null) "Posted to Your Topic (${selfFeed.topic})" else "Your Outgoing Feed",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    if (selfFeed != null) "Posted to Your Feed" else "Your Outgoing Feed",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (selfFeed?.isEncrypted == true) {
+                    E2eeBadge()
+                }
+            }
         }
 
         if (selfFeed == null) {
@@ -544,7 +567,7 @@ private fun MyFeedTab(
                 Card(modifier = Modifier.fillMaxWidth(), border = BorderStroke(1.dp, SlateOutline)) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            "Paste your own ntfy subscribe link in Settings to mirror 100% of what gets posted to your accountability partner.",
+                            "Run `foss-accountability pair-qr --self` and scan it to mirror 100% of what gets posted to your accountability partner.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -577,11 +600,12 @@ private fun SettingsTab(
     daemonToken: String,
     notifyOnAllClear: Boolean,
     onScanSelfQr: () -> Unit,
-    onSaveSelfFeed: (String, String) -> String?,
+    onSaveSelfFeed: (String, String, String) -> String?,
     onSaveDaemon: (String, String) -> Unit,
     onToggleAllClear: (Boolean) -> Unit,
 ) {
     var selfUrl by remember(selfFeed) { mutableStateOf(selfFeed?.subscribeUrl().orEmpty()) }
+    var selfKey by remember(selfFeed) { mutableStateOf(selfFeed?.e2eeKey.orEmpty()) }
     var selfToken by remember(selfFeed) { mutableStateOf(selfFeed?.token.orEmpty()) }
     var selfErr by remember { mutableStateOf<String?>(null) }
 
@@ -604,6 +628,14 @@ private fun SettingsTab(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
+                        value = selfKey,
+                        onValueChange = { selfKey = it },
+                        label = { Text("E2EE Symmetric Key (from QR / e2ee.key)") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
                         value = selfToken,
                         onValueChange = { selfToken = it },
                         label = { Text("ntfy Bearer Token (optional)") },
@@ -613,7 +645,7 @@ private fun SettingsTab(
                     )
                     selfErr?.let { Text(it, color = RoseAlert, style = MaterialTheme.typography.bodySmall) }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { selfErr = onSaveSelfFeed(selfUrl, selfToken) }) {
+                        Button(onClick = { selfErr = onSaveSelfFeed(selfUrl, selfKey, selfToken) }) {
                             Text("Save My Feed")
                         }
                         OutlinedButton(onClick = onScanSelfQr) {
@@ -673,7 +705,7 @@ private fun SettingsTab(
 
         item {
             Text(
-                "foss-accountability • GPL-3.0 • 100% FOSS • No Google Firebase / FCM • No screenshots",
+                "foss-accountability • GPL-3.0 • AES-256-GCM E2EE • No Google FCM • No screenshots",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -683,28 +715,174 @@ private fun SettingsTab(
 
 @Composable
 private fun DigestCard(msg: DigestMessage) {
-    val borderColor = if (msg.isAlert) RoseAlert.copy(alpha = 0.55f) else SlateOutline
+    val borderColor = when {
+        msg.decryptionFailed -> AmberWarn.copy(alpha = 0.55f)
+        msg.isAlert -> RoseAlert.copy(alpha = 0.55f)
+        else -> SlateOutline
+    }
+
     Card(modifier = Modifier.fillMaxWidth(), border = BorderStroke(1.dp, borderColor)) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     msg.feedName,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                 )
-                StatusPill(
-                    if (msg.isAlert) "Alert" else "All Clear",
-                    if (msg.isAlert) RoseAlert else EmeraldOk,
-                )
+                if (msg.wasEncrypted && !msg.decryptionFailed) {
+                    E2eeBadge()
+                }
+                val (statusLabel, statusColor) = when {
+                    msg.decryptionFailed -> "Key Needed" to AmberWarn
+                    msg.structured?.isTestPing == true -> "Connected" to AccentBlue
+                    msg.isAlert -> "Review" to RoseAlert
+                    else -> "All Clear" to EmeraldOk
+                }
+                StatusPill(statusLabel, statusColor)
             }
+
             Text(
                 "${formatEpoch(msg.timestampEpochSec)} • ${msg.title}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+
+            val structured = msg.structured
+            if (structured != null) {
+                StructuredDigestBody(structured)
+            } else {
+                Text(
+                    msg.body.trim(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StructuredDigestBody(payload: StructuredDigestPayload) {
+    if (payload.isTestPing) {
+        Text(
+            payload.note ?: "End-to-end connection verified.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        return
+    }
+
+    MetricRow(
+        metrics = listOf(
+            "${payload.daemonHeartbeats} daemon",
+            "${payload.extensionHeartbeats} browser",
+            "${payload.pendingSnippetsRemaining} raw snippets",
+        ),
+    )
+
+    if (payload.configChanges.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            for (change in payload.configChanges) {
+                Surface(
+                    color = AmberWarn.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, AmberWarn.copy(alpha = 0.35f)),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Policy: ${change.summary}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AmberWarn,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    if (payload.flagged.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (item in payload.flagged) {
+                Surface(
+                    color = SlateBg,
+                    border = BorderStroke(1.dp, SlateOutline),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.domain,
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${item.category} • ${item.action}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        StatusPill("${item.count}×", RoseAlert)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MetricRow(metrics: List<String>) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        for (m in metrics) {
+            Surface(
+                color = SlateBg,
+                border = BorderStroke(1.dp, SlateOutline),
+                shape = RoundedCornerShape(6.dp),
+            ) {
+                Text(
+                    text = m,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun E2eeBadge() {
+    Surface(
+        color = EmeraldOk.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, EmeraldOk.copy(alpha = 0.35f)),
+        shape = RoundedCornerShape(999.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Icon(
+                Icons.Default.Lock,
+                contentDescription = "End-to-end encrypted",
+                tint = EmeraldOk,
+                modifier = Modifier.size(11.dp),
+            )
             Text(
-                msg.body.trim(),
-                style = MaterialTheme.typography.bodySmall,
+                text = "E2EE",
+                color = EmeraldOk,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
             )
         }
     }
@@ -732,10 +910,11 @@ private fun AddPartnerDialog(
     prefill: PairingPayload?,
     onScanQr: () -> Unit,
     onDismiss: () -> Unit,
-    onAdd: (String, String, String) -> String?,
+    onAdd: (String, String, String, String) -> String?,
 ) {
     var name by remember(prefill) { mutableStateOf(prefill?.name.orEmpty()) }
     var url by remember(prefill) { mutableStateOf(prefill?.subscribeUrl.orEmpty()) }
+    var e2eeKey by remember(prefill) { mutableStateOf(prefill?.e2eeKey.orEmpty()) }
     var token by remember(prefill) { mutableStateOf(prefill?.token.orEmpty()) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -766,6 +945,13 @@ private fun AddPartnerDialog(
                     singleLine = true,
                 )
                 OutlinedTextField(
+                    value = e2eeKey,
+                    onValueChange = { e2eeKey = it },
+                    label = { Text("E2EE Symmetric Key (auto-filled by QR)") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                )
+                OutlinedTextField(
                     value = token,
                     onValueChange = { token = it },
                     label = { Text("ntfy Bearer token (optional)") },
@@ -776,7 +962,7 @@ private fun AddPartnerDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { error = onAdd(name, url, token) }) {
+            Button(onClick = { error = onAdd(name, url, e2eeKey, token) }) {
                 Text("Add")
             }
         },

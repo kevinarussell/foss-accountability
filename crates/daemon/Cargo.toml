@@ -20,6 +20,7 @@ chrono.workspace = true
 clap.workspace = true
 foss-accountability-core = { path = "../core", default-features = false }
 hickory-proto.workspace = true
+qrcode.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

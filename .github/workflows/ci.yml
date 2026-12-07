@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  rust-daemon:
+    name: Rust Daemon (Tests + Full & Slim Builds)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run unit & integration tests
+        run: cargo test --workspace
+
+      - name: Build full release binary (with neural classifier)
+        run: cargo build --release --bin foss-accountability
+
+      - name: Stage full Linux binary
+        run: |
+          mkdir -p dist-rust
+          cp target/release/foss-accountability dist-rust/foss-accountability-linux-x86_64
+
+      - name: Build slim release binary (Pi-hole sidecar, no ML weights)
+        run: cargo build --release --no-default-features --bin foss-accountability
+
+      - name: Stage slim Linux binary
+        run: cp target/release/foss-accountability dist-rust/foss-accountability-linux-x86_64-slim
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: foss-accountability-linux-binaries
+          path: dist-rust/
+
+  browser-extension:
+    name: Browser Extension (Firefox + Chromium MV3)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Package Firefox & Chromium targets
+        run: ./extension/build.sh
+
+      - name: Validate JavaScript syntax
+        run: |
+          node --check extension/src/background.js
+          node --check extension/src/content.js
+          node --check extension/src/popup.js
+
+      - name: Zip extension artifacts
+        run: |
+          mkdir -p dist-ext
+          (cd extension/dist/firefox && zip -r ../../../dist-ext/foss-accountability-firefox-mv3.zip .)
+          (cd extension/dist/chromium && zip -r ../../../dist-ext/foss-accountability-chromium-mv3.zip .)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: foss-accountability-browser-extensions
+          path: dist-ext/
+
+  android-apk:
+    name: Android Control Plane (Unit Tests + Debug APK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Run Android unit tests and assemble debug APK
+        working-directory: android
+        run: gradle testDebugUnitTest assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: foss-accountability-android-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk

@@ -33,7 +33,8 @@ class DigestSyncWorker(
 
         var hadError = false
         for (feed in initialState.feeds) {
-            val fetched = ntfy.fetchMessages(feed).getOrElse {
+            val fetched = ntfy.fetchMessages(feed).getOrNull()
+            if (fetched == null) {
                 hadError = true
                 continue
             }

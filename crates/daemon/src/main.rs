@@ -3,6 +3,7 @@ mod dns;
 mod ipc;
 mod notify;
 mod pihole;
+mod qr;
 mod state;
 mod worker;
 
@@ -145,6 +146,25 @@ enum Commands {
         skip_pihole_lists: bool,
     },
 
+    /// Print a scannable terminal QR code for pairing your Android control plane or partner
+    PairQr {
+        /// Display name embedded in the pairing QR code (e.g. your first name or device name)
+        #[arg(long)]
+        name: Option<String>,
+
+        /// Generate a QR code for your own outgoing transparency mirror (`role=self`)
+        #[arg(long = "self")]
+        is_self: bool,
+
+        /// Include your ntfy Bearer token in the QR code (warning: do not screenshot or share publicly)
+        #[arg(long)]
+        include_token: bool,
+
+        /// Encode the raw https://ntfy.sh/<topic> link instead of a fossacct://pair URI
+        #[arg(long)]
+        raw_url: bool,
+    },
+
     /// Download or refresh all enabled community porn/NSFW blocklists locally
     UpdateLists,
 
@@ -255,6 +275,15 @@ async fn main() -> Result<()> {
             keep_local_dns,
             skip_pihole_lists,
         ),
+        Commands::PairQr {
+            name,
+            is_self,
+            include_token,
+            raw_url,
+        } => {
+            let cfg = Config::load_or_default(cli.config.as_deref())?;
+            cmd_pair_qr(&cfg, name, is_self, include_token, raw_url)
+        }
         Commands::UpdateLists => {
             let cfg = Config::load_or_default(cli.config.as_deref())?;
             cmd_update_lists(&cfg)
@@ -377,8 +406,55 @@ fn cmd_setup(
             "  Partner ntfy topic:      {}",
             cfg.notifications.ntfy.topic
         );
+        let pairing_uri = qr::build_pairing_uri(&url, None, false, None);
+        if let Ok(rendered) = qr::render_terminal_qr(&pairing_uri) {
+            println!("\nScan with the FOSS Accountability Android app to pair:\n{rendered}");
+        }
+        println!("  (Run `foss-accountability pair-qr --name \"Your Name\"` anytime to reprint.)");
     }
     println!("  Start daemon:            foss-accountability run");
+    Ok(())
+}
+
+fn cmd_pair_qr(
+    config: &Config,
+    name: Option<String>,
+    is_self: bool,
+    include_token: bool,
+    raw_url: bool,
+) -> Result<()> {
+    let Some(url) = config.notifications.ntfy.subscribe_url() else {
+        bail!("no ntfy topic configured yet; run `foss-accountability setup` first");
+    };
+
+    let token = if include_token {
+        config.notifications.ntfy.resolve_token()?
+    } else {
+        None
+    };
+
+    let payload = if raw_url {
+        url.clone()
+    } else {
+        qr::build_pairing_uri(&url, name.as_deref(), is_self, token.as_deref())
+    };
+
+    let rendered = qr::render_terminal_qr(&payload)?;
+    println!("{rendered}\n");
+    println!(
+        "Mode:    {}",
+        if raw_url {
+            "raw ntfy URL"
+        } else if is_self {
+            "Android Control Plane (My Outgoing Feed)"
+        } else {
+            "Android Control Plane (Partner Feed)"
+        }
+    );
+    println!("Web URL: {url}");
+    if include_token && token.is_some() {
+        println!("Warning: This QR code contains your ntfy Bearer token — do not share publicly.");
+    }
     Ok(())
 }
 

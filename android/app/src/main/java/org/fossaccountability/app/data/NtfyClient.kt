@@ -7,7 +7,18 @@ import okhttp3.Request
 import org.fossaccountability.app.model.DigestMessage
 import org.fossaccountability.app.model.PartnerFeed
 import java.net.URI
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
+
+data class PairingPayload(
+    val subscribeUrl: String,
+    val serverUrl: String,
+    val topic: String,
+    val name: String = "",
+    val isSelf: Boolean = false,
+    val token: String = "",
+)
 
 @Serializable
 private data class NtfyRawEvent(
@@ -33,6 +44,54 @@ class NtfyClient(
     private val json = Json { ignoreUnknownKeys = true }
 
     companion object {
+        /**
+         * Parses a scanned QR code or pasted link:
+         * - `fossacct://pair?url=https%3A%2F%2Fntfy.sh%2Ffa-...&name=Kevin&role=partner&token=...`
+         * - `https://ntfy.sh/fa-...`
+         * - bare topic `fa-...`
+         */
+        fun parsePairingPayload(raw: String, fallbackServer: String = "https://ntfy.sh"): PairingPayload? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
+
+            if (trimmed.startsWith("fossacct://", ignoreCase = true)) {
+                return runCatching {
+                    val uri = URI(trimmed)
+                    val params = parseQueryParams(uri.rawQuery.orEmpty())
+                    val targetUrl = params["url"] ?: return null
+                    val (server, topic) = parseSubscribeInput(targetUrl, fallbackServer) ?: return null
+                    PairingPayload(
+                        subscribeUrl = "$server/$topic",
+                        serverUrl = server,
+                        topic = topic,
+                        name = params["name"].orEmpty(),
+                        isSelf = params["role"].equals("self", ignoreCase = true),
+                        token = params["token"].orEmpty(),
+                    )
+                }.getOrNull()
+            }
+
+            val (server, topic) = parseSubscribeInput(trimmed, fallbackServer) ?: return null
+            return PairingPayload(
+                subscribeUrl = "$server/$topic",
+                serverUrl = server,
+                topic = topic,
+            )
+        }
+
+        private fun parseQueryParams(rawQuery: String): Map<String, String> {
+            if (rawQuery.isBlank()) return emptyMap()
+            return rawQuery.split("&")
+                .mapNotNull { pair ->
+                    val idx = pair.indexOf('=')
+                    if (idx <= 0) return@mapNotNull null
+                    val k = URLDecoder.decode(pair.substring(0, idx), StandardCharsets.UTF_8.name())
+                    val v = URLDecoder.decode(pair.substring(idx + 1), StandardCharsets.UTF_8.name())
+                    k to v
+                }
+                .toMap()
+        }
+
         /**
          * Parses either a full ntfy subscribe URL (`https://ntfy.sh/fa-22b5...`)
          * or a bare topic (`fa-22b5...`, defaulting to `https://ntfy.sh`).

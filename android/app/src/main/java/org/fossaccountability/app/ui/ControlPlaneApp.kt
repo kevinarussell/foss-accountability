@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
@@ -48,6 +49,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -63,6 +65,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import org.fossaccountability.app.data.NtfyClient
+import org.fossaccountability.app.data.PairingPayload
 import org.fossaccountability.app.model.DaemonRecentEventsResponse
 import org.fossaccountability.app.model.DaemonStatusSnapshot
 import org.fossaccountability.app.model.DigestMessage
@@ -77,11 +83,15 @@ import java.util.Date
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ControlPlaneApp(vm: ControlPlaneViewModel = viewModel()) {
+fun ControlPlaneApp(
+    initialPairingUri: String? = null,
+    vm: ControlPlaneViewModel = viewModel(),
+) {
     val ui by vm.uiState.collectAsState()
     val context = LocalContext.current
     var selectedTab by remember { mutableIntStateOf(0) }
     var showAddPartnerDialog by remember { mutableStateOf(false) }
+    var pendingPairing by remember { mutableStateOf<PairingPayload?>(null) }
     var hasNotifPerm by remember {
         mutableStateOf(NotificationHelper.hasNotificationPermission(context))
     }
@@ -90,6 +100,56 @@ fun ControlPlaneApp(vm: ControlPlaneViewModel = viewModel()) {
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         hasNotifPerm = granted
+    }
+
+    val qrLauncher = rememberLauncherForActivityResult(
+        contract = ScanContract(),
+    ) { result ->
+        val raw = result.contents ?: return@rememberLauncherForActivityResult
+        val parsed = NtfyClient.parsePairingPayload(raw)
+        if (parsed != null) {
+            if (parsed.isSelf) {
+                vm.addOrUpdateFeed(
+                    name = parsed.name.ifBlank { "My Devices" },
+                    subscribeInput = parsed.subscribeUrl,
+                    token = parsed.token,
+                    isSelf = true,
+                )
+                selectedTab = 1
+            } else {
+                pendingPairing = parsed
+                showAddPartnerDialog = true
+            }
+        }
+    }
+
+    fun launchQrScan() {
+        val opts = ScanOptions()
+            .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            .setPrompt("Scan foss-accountability pairing QR code")
+            .setBeepEnabled(false)
+            .setOrientationLocked(false)
+        qrLauncher.launch(opts)
+    }
+
+    LaunchedEffect(initialPairingUri) {
+        if (!initialPairingUri.isNullOrBlank()) {
+            val parsed = NtfyClient.parsePairingPayload(initialPairingUri)
+            if (parsed != null) {
+                if (parsed.isSelf) {
+                    vm.addOrUpdateFeed(
+                        name = parsed.name.ifBlank { "My Devices" },
+                        subscribeInput = parsed.subscribeUrl,
+                        token = parsed.token,
+                        isSelf = true,
+                    )
+                    selectedTab = 1
+                } else {
+                    pendingPairing = parsed
+                    showAddPartnerDialog = true
+                }
+            }
+        }
     }
 
     Scaffold(
@@ -110,6 +170,9 @@ fun ControlPlaneApp(vm: ControlPlaneViewModel = viewModel()) {
                     }
                 },
                 actions = {
+                    IconButton(onClick = { launchQrScan() }) {
+                        Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan Pairing QR")
+                    }
                     IconButton(onClick = { vm.refreshAll() }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh")
                     }
@@ -211,6 +274,7 @@ fun ControlPlaneApp(vm: ControlPlaneViewModel = viewModel()) {
                     daemonUrl = ui.storeState.daemonUrl,
                     daemonToken = ui.storeState.daemonToken,
                     notifyOnAllClear = ui.storeState.notifyOnAllClear,
+                    onScanSelfQr = { launchQrScan() },
                     onSaveSelfFeed = { url, tok ->
                         vm.addOrUpdateFeed("My Devices", url, tok, isSelf = true)
                     },
@@ -223,10 +287,18 @@ fun ControlPlaneApp(vm: ControlPlaneViewModel = viewModel()) {
 
     if (showAddPartnerDialog) {
         AddPartnerDialog(
-            onDismiss = { showAddPartnerDialog = false },
+            prefill = pendingPairing,
+            onScanQr = { launchQrScan() },
+            onDismiss = {
+                pendingPairing = null
+                showAddPartnerDialog = false
+            },
             onAdd = { name, url, token ->
                 val err = vm.addOrUpdateFeed(name, url, token, isSelf = false)
-                if (err == null) showAddPartnerDialog = false
+                if (err == null) {
+                    pendingPairing = null
+                    showAddPartnerDialog = false
+                }
                 err
             },
         )
@@ -504,6 +576,7 @@ private fun SettingsTab(
     daemonUrl: String,
     daemonToken: String,
     notifyOnAllClear: Boolean,
+    onScanSelfQr: () -> Unit,
     onSaveSelfFeed: (String, String) -> String?,
     onSaveDaemon: (String, String) -> Unit,
     onToggleAllClear: (Boolean) -> Unit,
@@ -539,8 +612,15 @@ private fun SettingsTab(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     selfErr?.let { Text(it, color = RoseAlert, style = MaterialTheme.typography.bodySmall) }
-                    Button(onClick = { selfErr = onSaveSelfFeed(selfUrl, selfToken) }) {
-                        Text("Save My Feed")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { selfErr = onSaveSelfFeed(selfUrl, selfToken) }) {
+                            Text("Save My Feed")
+                        }
+                        OutlinedButton(onClick = onScanSelfQr) {
+                            Icon(Icons.Default.QrCodeScanner, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Scan QR")
+                        }
                     }
                 }
             }
@@ -649,12 +729,14 @@ private fun StatusPill(text: String, color: Color) {
 
 @Composable
 private fun AddPartnerDialog(
+    prefill: PairingPayload?,
+    onScanQr: () -> Unit,
     onDismiss: () -> Unit,
     onAdd: (String, String, String) -> String?,
 ) {
-    var name by remember { mutableStateOf("") }
-    var url by remember { mutableStateOf("") }
-    var token by remember { mutableStateOf("") }
+    var name by remember(prefill) { mutableStateOf(prefill?.name.orEmpty()) }
+    var url by remember(prefill) { mutableStateOf(prefill?.subscribeUrl.orEmpty()) }
+    var token by remember(prefill) { mutableStateOf(prefill?.token.orEmpty()) }
     var error by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -662,6 +744,14 @@ private fun AddPartnerDialog(
         title = { Text("Add Accountability Partner") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onScanQr,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.QrCodeScanner, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Scan Partner QR Code")
+                }
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
